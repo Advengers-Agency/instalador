@@ -28,6 +28,7 @@ CONFIG = {
     "client_id": "Ov23li5GRKzOJOySV79I",            # Client ID de la OAuth App con Device Flow (es público, no es secreto)
     "webhook_acceso": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",       # webhook de Make: revisa la compra en Hotmart e invita al repositorio
     "webhook_registro": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",     # webhook de Make: registro de instalaciones
+    "repo_comandante": "comandante",     # repositorio privado del upsell El Comandante
     "sal": "advengers-2026",             # para revolver el identificador del equipo
 }
 HOME = Path.home() / ".advengers"; LIC = HOME / "licencia.json"; TOKEN = HOME / "token"
@@ -121,26 +122,27 @@ def usuario(token):
     if st != 200: sys.exit("La sesión de GitHub no es válida. Corre la instalación de nuevo.")
     return u["login"], u.get("name") or ""
 
-def tiene_acceso(token):
-    st, _ = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}", token)
+def tiene_acceso(token, repo=None):
+    st, _ = gh(f"/repos/{CONFIG['org']}/{repo or CONFIG['repo']}", token)
     return st == 200, st
 
-def aceptar_invitaciones(token):
+def aceptar_invitaciones(token, repo=None):
     st, inv = gh("/user/repository_invitations", token)
     for i in (inv if isinstance(inv, list) else []):
-        if i.get("repository", {}).get("full_name", "").lower() == f"{CONFIG['org']}/{CONFIG['repo']}".lower():
+        if i.get("repository", {}).get("full_name", "").lower() == f"{CONFIG['org']}/{repo or CONFIG['repo']}".lower():
             gh(f"/user/repository_invitations/{i['id']}", token, metodo="PATCH"); return True
     return False
 
-def pedir_acceso(token, login, correo):
-    st, r = http(CONFIG["webhook_acceso"], data={"tipo": "acceso", "correo": correo.strip().lower(), "github": login, "equipo": id_equipo(), "so": platform.system()})
+def pedir_acceso(token, login, correo, producto="escuadron"):
+    st, r = http(CONFIG["webhook_acceso"], data={"tipo": "acceso", "producto": producto, "correo": correo.strip().lower(), "github": login, "equipo": id_equipo(), "so": platform.system()})
     msg = r.get("mensaje") if isinstance(r, dict) else (r if isinstance(r, str) else "")
     return st, (msg or "").strip()
 
-def bajar_version(token):
-    st, rel = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/releases/latest", token)
+def bajar_version(token, repo=None):
+    repo = repo or CONFIG["repo"]
+    st, rel = gh(f"/repos/{CONFIG['org']}/{repo}/releases/latest", token)
     ref = rel.get("tag_name") if st == 200 and isinstance(rel, dict) else "main"
-    st, datos = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/tarball/{ref}", token, crudo=True)
+    st, datos = gh(f"/repos/{CONFIG['org']}/{repo}/tarball/{ref}", token, crudo=True)
     if st != 200: sys.exit(f"No pude bajar el escuadrón ({st}). Revisa tu internet y vuelve a intentarlo.")
     return ref, datos
 
@@ -183,6 +185,70 @@ def registrar(login, version, carpeta):
     d = {"tipo": "registro", "github": login, "equipo": id_equipo(), "so": f"{platform.system()} {platform.release()}", "version": version, "carpeta": carpeta.name, "fecha": ahora()}
     st, _ = http(CONFIG["webhook_registro"], data=d)
     return st == 200
+
+
+# ---- El Comandante (upsell): se instala encima del escuadrón, con su propia compra ----
+FRASE_PROGRAMADA = ('Crea la tarea programada de El Comandante: local, en esta carpeta, cada hora, en modo automático, '
+                    'con esta instrucción: "Lee _Sistema/Comandante/ronda.md y haz una ronda de El Comandante."')
+SECCION_CLAUDE = """
+
+---
+
+## El Comandante · instalado
+Cuando el pedido es grande (producto completo, lanzamiento, campaña, página con VSL, contenido del mes) o la persona quiere que el trabajo avance solo, pásaselo a **El Comandante** (agente `comandante`, skill `comandante`). Él arma el proyecto, reparte, hace avanzar las tareas por rondas (`_Sistema/Comandante/ronda.md`), pasa todo por el Revisor y solo pide el ok en la estrategia y el resultado. Panel: `_Sistema/Comandante/panel.html`.
+"""
+
+def poner_comandante(datos, carpeta: Path):
+    tmp = Path(tempfile.mkdtemp())
+    with tarfile.open(fileobj=io.BytesIO(datos), mode="r:gz") as t:
+        for m in t.getmembers():
+            if m.name.startswith("/") or ".." in Path(m.name).parts: continue
+            t.extract(m, tmp)
+    raiz = next(tmp.iterdir())
+    (carpeta / ".claude" / "agents").mkdir(parents=True, exist_ok=True); (carpeta / "_Sistema" / "Comandante").mkdir(parents=True, exist_ok=True)
+    for f in (raiz / ".claude" / "agents").glob("*.md"): shutil.copy2(f, carpeta / ".claude" / "agents" / f.name)
+    dst = carpeta / ".claude" / "skills" / "comandante"
+    if dst.exists(): shutil.rmtree(dst)
+    shutil.copytree(raiz / ".claude" / "skills" / "comandante", dst)
+    sis = raiz / "_Sistema" / "Comandante"
+    shutil.copy2(sis / "ronda.md", carpeta / "_Sistema" / "Comandante" / "ronda.md")
+    if not (carpeta / "_Sistema" / "Comandante" / "mandato.md").exists(): shutil.copy2(sis / "mandato.md", carpeta / "_Sistema" / "Comandante" / "mandato.md")   # el Mandato es de la persona: no se pisa
+    if (raiz / "LICENCIA-COMANDANTE.md").exists(): shutil.copy2(raiz / "LICENCIA-COMANDANTE.md", carpeta / "LICENCIA-COMANDANTE.md")
+    cl = carpeta / "CLAUDE.md"
+    if cl.exists() and "El Comandante · instalado" not in cl.read_text(encoding="utf-8"):
+        with open(cl, "a", encoding="utf-8") as fh: fh.write(SECCION_CLAUDE)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+def cmd_comandante(a):
+    falta_config(); L = leer_lic(); token = leer_token()
+    if not L or not token: sys.exit("Primero instala Advengers Agency con este instalador (comando: instalar). El Comandante se pone encima del escuadrón.")
+    carpeta = Path(L["carpeta"]); repo = CONFIG["repo_comandante"]
+    if not a.acepto:
+        decir("El Comandante usa la misma licencia personal de Advengers Agency: uso en tus negocios y los de tus clientes; prohibido compartir, revender o publicar sus archivos. "
+              "Retiramos el acceso por reembolso, cobro desconocido o licencia incumplida.\nPARA SEGUIR: la persona debe escribir que acepta. Después corre de nuevo con --acepto."); return
+    if gh("/user", token)[0] != 200: token = iniciar_sesion(); guardar_token(token)
+    login, nombre = usuario(token)
+    ok, _ = tiene_acceso(token, repo)
+    if not ok and aceptar_invitaciones(token, repo): ok, _ = tiene_acceso(token, repo)
+    if not ok:
+        if not a.correo: decir("FALTA EL CORREO: pregunta a la persona con qué correo compró El Comandante en Hotmart y corre de nuevo con --correo CORREO."); return
+        st, msg = pedir_acceso(token, login, a.correo, producto="comandante")
+        if st != 200: sys.exit(msg or "No encontré una compra aprobada de El Comandante con ese correo. Revisa el correo de tu compra en Hotmart.")
+        decir(msg or "Compra confirmada. Activando tu acceso…")
+        for _ in range(12):
+            time.sleep(5); aceptar_invitaciones(token, repo); ok, _ = tiene_acceso(token, repo)
+            if ok: break
+        if not ok: sys.exit("Tu compra está confirmada pero el acceso todavía no se activó. Espera un minuto y corre de nuevo.")
+    resp = Path.home() / "Advengers-Respaldos"; resp.mkdir(exist_ok=True)
+    f = resp / f"antes-del-comandante-{datetime.now().strftime('%Y%m%d-%H%M')}.tgz"
+    with tarfile.open(f, "w:gz") as t: t.add(carpeta, arcname=carpeta.name)
+    decir(f"Respaldo guardado: {f}. Bajando El Comandante…")
+    version, datos = bajar_version(token, repo); poner_comandante(datos, carpeta); marcar(carpeta, login, nombre)
+    try: subprocess.run([sys.executable, str(carpeta / ".claude/skills/comandante/scripts/jarvis.py"), "panel"], cwd=carpeta, capture_output=True)
+    except Exception: pass
+    L["comandante"] = {"version": version, "instalado": ahora(), "acceso": "ok"}; guardar_lic(L); registrar(login, f"comandante-{version}", carpeta)
+    decir(f"LISTO: El Comandante {version} instalado en {carpeta}.")
+    decir("ÚLTIMO PASO (lo hace la persona en la APP de Claude, pestaña Code, con esta carpeta abierta y modo Automático): enviar esta frase para que trabaje solo cada hora:\n\n  " + FRASE_PROGRAMADA)
 
 # ---- comandos ----
 def cmd_instalar(a):
@@ -229,6 +295,10 @@ def cmd_revisar(a):
         st, rel = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/releases/latest", token)
         nueva = rel.get("tag_name") if st == 200 and isinstance(rel, dict) else None
         if L.get("registro") != "ok" and registrar(L["github"], L.get("version", "?"), Path(L["carpeta"])): L["registro"] = "ok"
+        if L.get("comandante"):
+            okc, stc = tiene_acceso(token, CONFIG["repo_comandante"])
+            if stc != 0: L["comandante"]["acceso"] = "ok" if okc else "retirado"
+            if not okc and stc != 0: decir("EL COMANDANTE: ACCESO RETIRADO (reembolso o licencia incumplida). Avísale a la persona y no lo uses.")
         guardar_lic(L)
         decir(f"acceso ok" + (f" · HAY VERSIÓN NUEVA {nueva} (tienes {L.get('version')}). Pregunta a la persona si quiere actualizar." if nueva and nueva != L.get("version") else ""))
     else:
@@ -258,4 +328,5 @@ if __name__ == "__main__":
     p = sub.add_parser("revisar"); p.add_argument("--forzar", action="store_true")
     p = sub.add_parser("actualizar"); p.add_argument("--ok", action="store_true")
     sub.add_parser("estado")
-    a = ap.parse_args(); {"instalar": cmd_instalar, "revisar": cmd_revisar, "actualizar": cmd_actualizar, "estado": cmd_estado}[a.c](a)
+    p = sub.add_parser("comandante"); p.add_argument("--acepto", action="store_true"); p.add_argument("--correo")
+    a = ap.parse_args(); {"comandante": cmd_comandante, "instalar": cmd_instalar, "revisar": cmd_revisar, "actualizar": cmd_actualizar, "estado": cmd_estado}[a.c](a)
