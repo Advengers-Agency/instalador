@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Instalador y licencia de Advengers Agency. Código propio · Advengers.
+
+Lo corre Claude por pedido del comprador. Solo usa Python 3 estándar (sin pip, sin git, sin gh).
+  python3 instalar.py instalar [--carpeta RUTA]   # instala por primera vez
+  python3 instalar.py revisar  [--carpeta RUTA]   # revisión semanal del acceso (rápida; real cada 7 días)
+  python3 instalar.py actualizar [--carpeta RUTA] [--ok]  # baja la versión nueva (sin --ok solo avisa)
+  python3 instalar.py estado
+
+Flujo de instalar:
+ 1. Muestra la licencia y pide aceptación (la acepta la persona en el chat; Claude pasa --acepto).
+ 2. Inicio de sesión en GitHub con código (device flow de la app de Advengers): la persona abre github.com/login/device y pega el código.
+ 3. Pide el correo con que compró en Hotmart y lo manda, con el usuario de GitHub, al servidor de Advengers (Make),
+    que revisa la compra y da acceso al repositorio privado.
+ 4. Acepta la invitación del repositorio con la sesión de la persona.
+ 5. Baja la versión publicada, la pone en la carpeta y marca cada agente y skill con el usuario de GitHub.
+ 6. Registra esta computadora (usuario de GitHub + código revuelto del equipo + sistema + versión) y guarda ~/.advengers/licencia.json.
+"""
+from __future__ import annotations
+import argparse, hashlib, io, json, os, platform, shutil, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.parse, urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+# ---- configuración (la completa Esteban al crear la organización y la app de GitHub) ----
+CONFIG = {
+    "org": "advengers-agency",          # organización de GitHub
+    "repo": "escuadron",                 # repositorio privado con el producto
+    "client_id": "Ov23li5GRKzOJOySV79I",            # Client ID de la OAuth App con Device Flow (es público, no es secreto)
+    "webhook_acceso": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",       # webhook de Make: revisa la compra en Hotmart e invita al repositorio
+    "webhook_registro": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",     # webhook de Make: registro de instalaciones
+    "sal": "advengers-2026",             # para revolver el identificador del equipo
+}
+HOME = Path.home() / ".advengers"; LIC = HOME / "licencia.json"; TOKEN = HOME / "token"
+USUARIO_DATOS = {"1-Entrada", "2-Negocios", "3-Lo-que-funciona"}   # nunca se tocan al actualizar
+UA = {"User-Agent": "advengers-instalador", "Accept": "application/vnd.github+json"}
+
+def decir(t): print(t, flush=True)
+def ahora(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def http(url, data=None, headers=None, metodo=None, crudo=False):
+    h = dict(UA); h.update(headers or {})
+    if isinstance(data, dict): data = json.dumps(data).encode(); h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=h, method=metodo)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            b = r.read(); return r.status, (b if crudo else (json.loads(b) if b.strip().startswith((b"{", b"[")) else b.decode(errors="ignore")))
+    except urllib.error.HTTPError as e:
+        b = e.read();
+        try: return e.code, json.loads(b)
+        except Exception: return e.code, b.decode(errors="ignore")
+    except urllib.error.URLError as e:
+        return 0, str(e)
+
+def gh(path, token, **kw): return http("https://api.github.com" + path, headers={"Authorization": f"Bearer {token}"}, **kw)
+
+# ---- identificador del equipo (solo sale revuelto) ----
+def id_equipo():
+    s = platform.system(); bruto = ""
+    try:
+        if s == "Darwin":
+            o = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True).stdout
+            bruto = next((l.split('"')[-2] for l in o.splitlines() if "IOPlatformUUID" in l), "")
+        elif s == "Windows":
+            o = subprocess.run(["reg", "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"], capture_output=True, text=True).stdout
+            bruto = o.split()[-1] if o.strip() else ""
+        else:
+            bruto = Path("/etc/machine-id").read_text().strip()
+    except Exception: pass
+    if not bruto: bruto = platform.node()
+    return hashlib.sha256((CONFIG["sal"] + bruto).encode()).hexdigest()
+
+def leer_lic():
+    try: return json.loads(LIC.read_text())
+    except Exception: return {}
+def guardar_lic(d):
+    HOME.mkdir(exist_ok=True); LIC.write_text(json.dumps(d, ensure_ascii=False, indent=2))
+def guardar_token(t):
+    HOME.mkdir(exist_ok=True); TOKEN.write_text(t)
+    try: os.chmod(TOKEN, 0o600)
+    except Exception: pass
+def leer_token():
+    try: return TOKEN.read_text().strip()
+    except Exception: return ""
+
+def falta_config():
+    f = [k for k in ("client_id", "webhook_acceso", "webhook_registro") if CONFIG[k] == "PENDIENTE"]
+    if f: sys.exit("El instalador todavía no está configurado (" + ", ".join(f) + "). Avísale al vendedor.")
+
+# ---- pasos ----
+LICENCIA_CORTA = """LICENCIA DE USO · ADVENGERS AGENCY (resumen; el texto completo queda en LICENCIA.md)
+• Es para ti: uso personal e intransferible, en tus computadoras. Cada persona que lo use necesita su propia compra.
+• Lo que creas con el escuadrón (textos, páginas, videos, imágenes) es tuyo, también para tus clientes.
+• No se comparte, no se revende y no se publica, ni completo ni en partes.
+• Esta instalación queda registrada: tu usuario de GitHub, un código revuelto de esta computadora, el sistema y la versión.
+• Cada agente y cada habilidad queda marcado con tu usuario de GitHub.
+• Si pides reembolso o desconoces el cobro, el acceso se retira y dejas de recibir actualizaciones; debes borrar el escuadrón.
+• El escuadrón revisa tu acceso una vez por semana."""
+
+def iniciar_sesion():
+    st, r = http("https://github.com/login/device/code", data=urllib.parse.urlencode({"client_id": CONFIG["client_id"], "scope": "repo read:user"}).encode(),
+                 headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"})
+    if st != 200 or "device_code" not in r: sys.exit(f"No pude hablar con GitHub ({st}). Revisa tu internet e inténtalo de nuevo.")
+    decir("\n=== INICIA SESIÓN EN GITHUB ===")
+    decir(f"1. Abre: {r['verification_uri']}")
+    decir(f"2. Escribe este código: {r['user_code']}")
+    decir("3. Toca 'Authorize'. Si no tienes cuenta de GitHub, créala gratis ahí mismo y vuelve a esta página.")
+    decir("Esperando a que autorices…")
+    paso = int(r.get("interval", 5)); fin = time.time() + int(r.get("expires_in", 900))
+    while time.time() < fin:
+        time.sleep(paso)
+        st, t = http("https://github.com/login/oauth/access_token", data=urllib.parse.urlencode({"client_id": CONFIG["client_id"], "device_code": r["device_code"],
+                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}).encode(), headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"})
+        if isinstance(t, dict) and t.get("access_token"): return t["access_token"]
+        e = t.get("error") if isinstance(t, dict) else ""
+        if e == "slow_down": paso += 5
+        elif e in ("expired_token", "access_denied"): sys.exit("El código venció o no se autorizó. Corre la instalación de nuevo.")
+    sys.exit("Se acabó el tiempo para autorizar. Corre la instalación de nuevo.")
+
+def usuario(token):
+    st, u = gh("/user", token)
+    if st != 200: sys.exit("La sesión de GitHub no es válida. Corre la instalación de nuevo.")
+    return u["login"], u.get("name") or ""
+
+def tiene_acceso(token):
+    st, _ = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}", token)
+    return st == 200, st
+
+def aceptar_invitaciones(token):
+    st, inv = gh("/user/repository_invitations", token)
+    for i in (inv if isinstance(inv, list) else []):
+        if i.get("repository", {}).get("full_name", "").lower() == f"{CONFIG['org']}/{CONFIG['repo']}".lower():
+            gh(f"/user/repository_invitations/{i['id']}", token, metodo="PATCH"); return True
+    return False
+
+def pedir_acceso(token, login, correo):
+    st, r = http(CONFIG["webhook_acceso"], data={"tipo": "acceso", "correo": correo.strip().lower(), "github": login, "equipo": id_equipo(), "so": platform.system()})
+    msg = r.get("mensaje") if isinstance(r, dict) else (r if isinstance(r, str) else "")
+    return st, (msg or "").strip()
+
+def bajar_version(token):
+    st, rel = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/releases/latest", token)
+    ref = rel.get("tag_name") if st == 200 and isinstance(rel, dict) else "main"
+    st, datos = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/tarball/{ref}", token, crudo=True)
+    if st != 200: sys.exit(f"No pude bajar el escuadrón ({st}). Revisa tu internet y vuelve a intentarlo.")
+    return ref, datos
+
+def poner(datos, carpeta: Path, nuevo=True):
+    tmp = Path(tempfile.mkdtemp())
+    with tarfile.open(fileobj=io.BytesIO(datos), mode="r:gz") as t:
+        for m in t.getmembers():
+            if m.name.startswith("/") or ".." in Path(m.name).parts: continue
+            t.extract(m, tmp)
+    raiz = next(tmp.iterdir())
+    carpeta.mkdir(parents=True, exist_ok=True)
+    for p in raiz.iterdir():
+        dst = carpeta / p.name
+        if p.name in USUARIO_DATOS and dst.exists() and not nuevo: continue   # datos del comprador: no se tocan
+        if p.is_dir():
+            if p.name in USUARIO_DATOS and dst.exists():
+                shutil.copytree(p, dst, dirs_exist_ok=True)
+            else:
+                if dst.exists(): shutil.rmtree(dst)
+                shutil.copytree(p, dst)
+        else:
+            shutil.copy2(p, dst)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+def marcar(carpeta: Path, login, nombre):
+    linea = f"> Advengers Agency · licencia personal e intransferible · licenciado a GitHub @{login}" + (f" ({nombre})" if nombre else "") + " · prohibido compartir o revender.\n\n"
+    n = 0
+    for f in list((carpeta / ".claude" / "agents").glob("*.md")) + list((carpeta / ".claude" / "skills").glob("*/SKILL.md")):
+        s = f.read_text()
+        if s.startswith("> Advengers Agency · licencia"): s = s.split("\n\n", 1)[1] if "\n\n" in s else s
+        if s.startswith("---"):   # respetar el encabezado de la skill
+            fin = s.find("\n---", 3); cab, cuerpo = s[:fin + 4], s[fin + 4:].lstrip("\n")
+            f.write_text(cab + "\n" + linea + cuerpo)
+        else:
+            f.write_text(linea + s)
+        n += 1
+    return n
+
+def registrar(login, version, carpeta):
+    d = {"tipo": "registro", "github": login, "equipo": id_equipo(), "so": f"{platform.system()} {platform.release()}", "version": version, "carpeta": carpeta.name, "fecha": ahora()}
+    st, _ = http(CONFIG["webhook_registro"], data=d)
+    return st == 200
+
+# ---- comandos ----
+def cmd_instalar(a):
+    falta_config(); carpeta = Path(a.carpeta).expanduser().resolve()
+    if not a.acepto:
+        decir(LICENCIA_CORTA); decir("\nPARA SEGUIR: la persona debe escribir que acepta la licencia. Después corre de nuevo con --acepto."); return
+    token = leer_token()
+    if not token or gh("/user", token)[0] != 200:
+        token = iniciar_sesion(); guardar_token(token)
+    login, nombre = usuario(token); decir(f"Sesión de GitHub: @{login}")
+    ok, _ = tiene_acceso(token)
+    if not ok and aceptar_invitaciones(token): ok, _ = tiene_acceso(token)
+    if not ok:
+        if not a.correo: decir("FALTA EL CORREO: pregunta a la persona con qué correo compró en Hotmart y corre de nuevo con --correo CORREO."); return
+        st, msg = pedir_acceso(token, login, a.correo)
+        if st != 200: sys.exit(msg or "No encontré una compra aprobada con ese correo. Revisa el correo de tu compra en Hotmart.")
+        decir(msg or "Compra confirmada. Activando tu acceso…")
+        for _ in range(12):
+            time.sleep(5)
+            aceptar_invitaciones(token); ok, _ = tiene_acceso(token)
+            if ok: break
+        if not ok: sys.exit("Tu compra está confirmada pero el acceso todavía no se activó. Espera un minuto y corre la instalación de nuevo.")
+    decir("Acceso confirmado. Bajando tu escuadrón…")
+    version, datos = bajar_version(token)
+    poner(datos, carpeta, nuevo=not (carpeta / ".claude").exists())
+    n = marcar(carpeta, login, nombre)
+    reg = registrar(login, version, carpeta)
+    guardar_lic({"github": login, "nombre": nombre, "version": version, "carpeta": str(carpeta), "instalado": ahora(), "revisado": ahora(), "acceso": "ok", "equipo": id_equipo(), "registro": "ok" if reg else "pendiente"})
+    try: shutil.copy2(Path(__file__).resolve(), HOME / "instalar.py")   # para la revisión semanal y las actualizaciones
+    except Exception: pass
+    decir(f"LISTO: Advengers Agency {version} instalado en {carpeta} ({n} agentes y habilidades marcados a @{login}).")
+    decir("Abre esa carpeta en Claude (sección Code) y escribe: Hola Capitán, ¿quiénes están en mi escuadrón?")
+
+def cmd_revisar(a):
+    L = leer_lic()
+    if not L: decir("SIN REGISTRO DE INSTALACIÓN: este escuadrón no se instaló en esta computadora con el instalador oficial."); sys.exit(2)
+    try: ultima = datetime.fromisoformat(L.get("revisado"))
+    except Exception: ultima = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    if (datetime.now(timezone.utc) - ultima).days < 7 and not a.forzar: decir("nada que revisar"); return
+    token = leer_token(); ok, st = tiene_acceso(token) if token else (False, 401)
+    if st == 0: decir("sin internet: se revisa la próxima vez"); return
+    L["revisado"] = ahora(); L["acceso"] = "ok" if ok else "retirado"
+    if ok:
+        st, rel = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/releases/latest", token)
+        nueva = rel.get("tag_name") if st == 200 and isinstance(rel, dict) else None
+        if L.get("registro") != "ok" and registrar(L["github"], L.get("version", "?"), Path(L["carpeta"])): L["registro"] = "ok"
+        guardar_lic(L)
+        decir(f"acceso ok" + (f" · HAY VERSIÓN NUEVA {nueva} (tienes {L.get('version')}). Pregunta a la persona si quiere actualizar." if nueva and nueva != L.get("version") else ""))
+    else:
+        guardar_lic(L); decir("ACCESO RETIRADO: esta cuenta de GitHub ya no tiene acceso a Advengers Agency (reembolso, cobro desconocido o licencia incumplida). No hay actualizaciones."); sys.exit(3)
+
+def cmd_actualizar(a):
+    L = leer_lic(); token = leer_token()
+    if not L or not token: sys.exit("No hay instalación registrada. Usa: instalar.")
+    ok, _ = tiene_acceso(token)
+    if not ok: sys.exit("ACCESO RETIRADO: no se puede actualizar.")
+    st, rel = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/releases/latest", token)
+    nueva = rel.get("tag_name") if st == 200 and isinstance(rel, dict) else "main"
+    if not a.ok: decir(f"Versión nueva: {nueva} (tienes {L.get('version')}). Notas: {(rel.get('body') or '')[:800] if isinstance(rel, dict) else ''}\nPara aplicarla corre con --ok (antes se guarda un respaldo)."); return
+    carpeta = Path(L["carpeta"]); resp = Path.home() / "Advengers-Respaldos"; resp.mkdir(exist_ok=True)
+    f = resp / f"antes-de-{nueva}-{datetime.now().strftime('%Y%m%d-%H%M')}.tgz"
+    with tarfile.open(f, "w:gz") as t: t.add(carpeta, arcname=carpeta.name)
+    _, datos = bajar_version(token); poner(datos, carpeta, nuevo=False); marcar(carpeta, L["github"], L.get("nombre", ""))
+    L["version"] = nueva; L["revisado"] = ahora(); guardar_lic(L); registrar(L["github"], nueva, carpeta)
+    decir(f"Actualizado a {nueva}. Respaldo: {f}. Tus negocios, entrada y 'Lo que funciona' no se tocaron.")
+
+def cmd_estado(a):
+    L = leer_lic(); decir(json.dumps({k: v for k, v in L.items() if k != "equipo"}, ensure_ascii=False, indent=2) if L else "sin instalación registrada")
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="c", required=True)
+    p = sub.add_parser("instalar"); p.add_argument("--carpeta", default=str(Path.home() / "Advengers-Agency")); p.add_argument("--acepto", action="store_true"); p.add_argument("--correo")
+    p = sub.add_parser("revisar"); p.add_argument("--forzar", action="store_true")
+    p = sub.add_parser("actualizar"); p.add_argument("--ok", action="store_true")
+    sub.add_parser("estado")
+    a = ap.parse_args(); {"instalar": cmd_instalar, "revisar": cmd_revisar, "actualizar": cmd_actualizar, "estado": cmd_estado}[a.c](a)
