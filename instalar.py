@@ -28,7 +28,7 @@ CONFIG = {
     "client_id": "Ov23li5GRKzOJOySV79I",            # Client ID de la OAuth App con Device Flow (es público, no es secreto)
     "webhook_acceso": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",       # webhook de Make: revisa la compra en Hotmart e invita al repositorio
     "webhook_registro": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",     # webhook de Make: registro de instalaciones
-    "repo_comandante": "comandante",     # repositorio privado del upsell El Comandante
+    "repo_comandante": "comandante",     # repositorio privado del upsell Jarvis
     "sal": "advengers-2026",             # para revolver el identificador del equipo
 }
 HOME = Path.home() / ".advengers"; LIC = HOME / "licencia.json"; TOKEN = HOME / "token"
@@ -187,15 +187,15 @@ def registrar(login, version, carpeta):
     return st == 200
 
 
-# ---- El Comandante (upsell): se instala encima del escuadrón, con su propia compra ----
-FRASE_PROGRAMADA = ('Crea la tarea programada de El Comandante: local, en esta carpeta, cada hora, en modo automático, '
-                    'con esta instrucción: "Lee _Sistema/Comandante/ronda.md y haz una ronda de El Comandante."')
+# ---- Jarvis (upsell): se instala encima del escuadrón, con su propia compra ----
+FRASE_PROGRAMADA = ('Crea la tarea programada de Jarvis: local, en esta carpeta, cada hora, en modo automático, '
+                    'con esta instrucción: "Lee _Sistema/Comandante/ronda.md y haz una ronda de Jarvis."')
 SECCION_CLAUDE = """
 
 ---
 
-## El Comandante · instalado
-Cuando el pedido es grande (producto completo, lanzamiento, campaña, página con VSL, contenido del mes) o la persona quiere que el trabajo avance solo, pásaselo a **El Comandante** (agente `comandante`, skill `comandante`). Él arma el proyecto, reparte, hace avanzar las tareas por rondas (`_Sistema/Comandante/ronda.md`), pasa todo por el Revisor y solo pide el ok en la estrategia y el resultado. Panel: `_Sistema/Comandante/panel.html`.
+## Jarvis · instalado
+Cuando el pedido es grande (producto completo, lanzamiento, campaña, página con VSL, contenido del mes) o la persona quiere que el trabajo avance solo, pásaselo a **Jarvis** (agente `comandante`, skill `comandante`). Él arma el proyecto, reparte, hace avanzar las tareas por rondas (`_Sistema/Comandante/ronda.md`), pasa todo por el Revisor y solo pide el ok en la estrategia y el resultado. Panel: `_Sistema/Comandante/panel.html`.
 """
 
 def poner_comandante(datos, carpeta: Path):
@@ -215,25 +215,25 @@ def poner_comandante(datos, carpeta: Path):
     if not (carpeta / "_Sistema" / "Comandante" / "mandato.md").exists(): shutil.copy2(sis / "mandato.md", carpeta / "_Sistema" / "Comandante" / "mandato.md")   # el Mandato es de la persona: no se pisa
     if (raiz / "LICENCIA-COMANDANTE.md").exists(): shutil.copy2(raiz / "LICENCIA-COMANDANTE.md", carpeta / "LICENCIA-COMANDANTE.md")
     cl = carpeta / "CLAUDE.md"
-    if cl.exists() and "El Comandante · instalado" not in cl.read_text(encoding="utf-8"):
+    if cl.exists() and "Jarvis · instalado" not in cl.read_text(encoding="utf-8"):
         with open(cl, "a", encoding="utf-8") as fh: fh.write(SECCION_CLAUDE)
     shutil.rmtree(tmp, ignore_errors=True)
 
 def cmd_comandante(a):
     falta_config(); L = leer_lic(); token = leer_token()
-    if not L or not token: sys.exit("Primero instala Advengers Agency con este instalador (comando: instalar). El Comandante se pone encima del escuadrón.")
+    if not L or not token: sys.exit("Primero instala Advengers Agency con este instalador (comando: instalar). Jarvis se pone encima del escuadrón.")
     carpeta = Path(L["carpeta"]); repo = CONFIG["repo_comandante"]
     if not a.acepto:
-        decir("El Comandante usa la misma licencia personal de Advengers Agency: uso en tus negocios y los de tus clientes; prohibido compartir, revender o publicar sus archivos. "
+        decir("Jarvis usa la misma licencia personal de Advengers Agency: uso en tus negocios y los de tus clientes; prohibido compartir, revender o publicar sus archivos. "
               "Retiramos el acceso por reembolso, cobro desconocido o licencia incumplida.\nPARA SEGUIR: la persona debe escribir que acepta. Después corre de nuevo con --acepto."); return
     if gh("/user", token)[0] != 200: token = iniciar_sesion(); guardar_token(token)
     login, nombre = usuario(token)
     ok, _ = tiene_acceso(token, repo)
     if not ok and aceptar_invitaciones(token, repo): ok, _ = tiene_acceso(token, repo)
     if not ok:
-        if not a.correo: decir("FALTA EL CORREO: pregunta a la persona con qué correo compró El Comandante en Hotmart y corre de nuevo con --correo CORREO."); return
+        if not a.correo: decir("FALTA EL CORREO: pregunta a la persona con qué correo compró Jarvis en Hotmart y corre de nuevo con --correo CORREO."); return
         st, msg = pedir_acceso(token, login, a.correo, producto="comandante")
-        if st != 200: sys.exit(msg or "No encontré una compra aprobada de El Comandante con ese correo. Revisa el correo de tu compra en Hotmart.")
+        if st != 200: sys.exit(msg or "No encontré una compra aprobada de Jarvis con ese correo. Revisa el correo de tu compra en Hotmart.")
         decir(msg or "Compra confirmada. Activando tu acceso…")
         for _ in range(12):
             time.sleep(5); aceptar_invitaciones(token, repo); ok, _ = tiene_acceso(token, repo)
@@ -242,12 +242,12 @@ def cmd_comandante(a):
     resp = Path.home() / "Advengers-Respaldos"; resp.mkdir(exist_ok=True)
     f = resp / f"antes-del-comandante-{datetime.now().strftime('%Y%m%d-%H%M')}.tgz"
     with tarfile.open(f, "w:gz") as t: t.add(carpeta, arcname=carpeta.name)
-    decir(f"Respaldo guardado: {f}. Bajando El Comandante…")
+    decir(f"Respaldo guardado: {f}. Bajando Jarvis…")
     version, datos = bajar_version(token, repo); poner_comandante(datos, carpeta); marcar(carpeta, login, nombre)
     try: subprocess.run([sys.executable, str(carpeta / ".claude/skills/comandante/scripts/jarvis.py"), "panel"], cwd=carpeta, capture_output=True)
     except Exception: pass
     L["comandante"] = {"version": version, "instalado": ahora(), "acceso": "ok"}; guardar_lic(L); registrar(login, f"comandante-{version}", carpeta)
-    decir(f"LISTO: El Comandante {version} instalado en {carpeta}.")
+    decir(f"LISTO: Jarvis {version} instalado en {carpeta}.")
     decir("ÚLTIMO PASO (lo hace la persona en la APP de Claude, pestaña Code, con esta carpeta abierta y modo Automático): enviar esta frase para que trabaje solo cada hora:\n\n  " + FRASE_PROGRAMADA)
 
 # ---- comandos ----
@@ -298,7 +298,7 @@ def cmd_revisar(a):
         if L.get("comandante"):
             okc, stc = tiene_acceso(token, CONFIG["repo_comandante"])
             if stc != 0: L["comandante"]["acceso"] = "ok" if okc else "retirado"
-            if not okc and stc != 0: decir("EL COMANDANTE: ACCESO RETIRADO (reembolso o licencia incumplida). Avísale a la persona y no lo uses.")
+            if not okc and stc != 0: decir("JARVIS: ACCESO RETIRADO (reembolso o licencia incumplida). Avísale a la persona y no lo uses.")
         guardar_lic(L)
         decir(f"acceso ok" + (f" · HAY VERSIÓN NUEVA {nueva} (tienes {L.get('version')}). Pregunta a la persona si quiere actualizar." if nueva and nueva != L.get("version") else ""))
     else:
@@ -328,5 +328,6 @@ if __name__ == "__main__":
     p = sub.add_parser("revisar"); p.add_argument("--forzar", action="store_true")
     p = sub.add_parser("actualizar"); p.add_argument("--ok", action="store_true")
     sub.add_parser("estado")
-    p = sub.add_parser("comandante"); p.add_argument("--acepto", action="store_true"); p.add_argument("--correo")
-    a = ap.parse_args(); {"comandante": cmd_comandante, "instalar": cmd_instalar, "revisar": cmd_revisar, "actualizar": cmd_actualizar, "estado": cmd_estado}[a.c](a)
+    for nombre in ("jarvis", "comandante"):
+        p = sub.add_parser(nombre); p.add_argument("--acepto", action="store_true"); p.add_argument("--correo")
+    a = ap.parse_args(); {"jarvis": cmd_comandante, "comandante": cmd_comandante, "instalar": cmd_instalar, "revisar": cmd_revisar, "actualizar": cmd_actualizar, "estado": cmd_estado}[a.c](a)
