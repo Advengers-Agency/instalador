@@ -154,18 +154,31 @@ def poner(datos, carpeta: Path, nuevo=True):
             t.extract(m, tmp)
     raiz = next(tmp.iterdir())
     carpeta.mkdir(parents=True, exist_ok=True)
+    cl = carpeta / "CLAUDE.md"; jarvis_sec = ""
+    if cl.exists():   # si la persona tiene Jarvis, su sección del CLAUDE.md se conserva
+        viejo = cl.read_text(encoding="utf-8"); i = viejo.find("## El Comandante (Jarvis)")
+        if i >= 0: jarvis_sec = viejo[i:]
     for p in raiz.iterdir():
         dst = carpeta / p.name
         if p.name in USUARIO_DATOS and dst.exists() and not nuevo: continue   # datos del comprador: no se tocan
         if p.is_dir():
-            if p.name in USUARIO_DATOS and dst.exists():
-                shutil.copytree(p, dst, dirs_exist_ok=True)
-            else:
-                if dst.exists(): shutil.rmtree(dst)
-                shutil.copytree(p, dst)
+            # nunca se borra una carpeta existente: lo nuevo se mezcla encima (así no se pierden Jarvis, sus proyectos ni lo agregado)
+            shutil.copytree(p, dst, dirs_exist_ok=True)
         else:
             shutil.copy2(p, dst)
+    if jarvis_sec and "## El Comandante (Jarvis)" not in cl.read_text(encoding="utf-8"):
+        with open(cl, "a", encoding="utf-8") as fh: fh.write("\n" + jarvis_sec)
+    for d in ("0-Empieza-Aqui", "1-Entrada", "3-Lo-que-funciona", "_Sistema"):   # GitHub no guarda carpetas vacías
+        (carpeta / d).mkdir(exist_ok=True)
     shutil.rmtree(tmp, ignore_errors=True)
+
+def respaldar(carpeta: Path, motivo: str):
+    """Guarda una copia comprimida de la carpeta en ~/Advengers-Respaldos antes de tocarla. Devuelve la ruta o None."""
+    if not carpeta.exists() or not any(carpeta.iterdir()): return None
+    resp = Path.home() / "Advengers-Respaldos"; resp.mkdir(exist_ok=True)
+    f = resp / f"{carpeta.name}-{motivo}-{datetime.now().strftime('%Y%m%d-%H%M')}.tgz"
+    with tarfile.open(f, "w:gz") as t: t.add(carpeta, arcname=carpeta.name)
+    return f
 
 def marcar(carpeta: Path, login, nombre):
     linea = f"> Advengers Agency · licencia personal e intransferible · licenciado a GitHub @{login}" + (f" ({nombre})" if nombre else "") + " · prohibido compartir o revender.\n\n"
@@ -238,7 +251,7 @@ def cmd_comandante(a):
         for _ in range(12):
             time.sleep(5); aceptar_invitaciones(token, repo); ok, _ = tiene_acceso(token, repo)
             if ok: break
-        if not ok: sys.exit("Tu compra está confirmada pero el acceso todavía no se activó. Espera un minuto y corre de nuevo.")
+        if not ok: sys.exit("Tu acceso todavía no se activó. Espera un par de minutos y corre la instalación de nuevo. Si vuelve a pasar, escríbenos desde el correo de tu compra.")
     resp = Path.home() / "Advengers-Respaldos"; resp.mkdir(exist_ok=True)
     f = resp / f"antes-del-comandante-{datetime.now().strftime('%Y%m%d-%H%M')}.tgz"
     with tarfile.open(f, "w:gz") as t: t.add(carpeta, arcname=carpeta.name)
@@ -270,9 +283,11 @@ def cmd_instalar(a):
             time.sleep(5)
             aceptar_invitaciones(token); ok, _ = tiene_acceso(token)
             if ok: break
-        if not ok: sys.exit("Tu compra está confirmada pero el acceso todavía no se activó. Espera un minuto y corre la instalación de nuevo.")
+        if not ok: sys.exit("Tu acceso todavía no se activó. Espera un par de minutos y corre la instalación de nuevo. Si vuelve a pasar, escríbenos desde el correo de tu compra.")
     decir("Acceso confirmado. Bajando tu escuadrón…")
     version, datos = bajar_version(token)
+    r = respaldar(carpeta, "antes-de-instalar")
+    if r: decir(f"La carpeta {carpeta} ya tenía archivos: guardé un respaldo en {r} y no se borra nada tuyo.")
     poner(datos, carpeta, nuevo=not (carpeta / ".claude").exists())
     n = marcar(carpeta, login, nombre)
     reg = registrar(login, version, carpeta)
@@ -312,12 +327,10 @@ def cmd_actualizar(a):
     st, rel = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/releases/latest", token)
     nueva = rel.get("tag_name") if st == 200 and isinstance(rel, dict) else "main"
     if not a.ok: decir(f"Versión nueva: {nueva} (tienes {L.get('version')}). Notas: {(rel.get('body') or '')[:800] if isinstance(rel, dict) else ''}\nPara aplicarla corre con --ok (antes se guarda un respaldo)."); return
-    carpeta = Path(L["carpeta"]); resp = Path.home() / "Advengers-Respaldos"; resp.mkdir(exist_ok=True)
-    f = resp / f"antes-de-{nueva}-{datetime.now().strftime('%Y%m%d-%H%M')}.tgz"
-    with tarfile.open(f, "w:gz") as t: t.add(carpeta, arcname=carpeta.name)
+    carpeta = Path(L["carpeta"]); f = respaldar(carpeta, f"antes-de-{nueva}")
     _, datos = bajar_version(token); poner(datos, carpeta, nuevo=False); marcar(carpeta, L["github"], L.get("nombre", ""))
     L["version"] = nueva; L["revisado"] = ahora(); guardar_lic(L); registrar(L["github"], nueva, carpeta)
-    decir(f"Actualizado a {nueva}. Respaldo: {f}. Tus negocios, entrada y 'Lo que funciona' no se tocaron.")
+    decir(f"Actualizado a {nueva}. Respaldo: {f}. Tus negocios, entrada, 'Lo que funciona', Jarvis y sus proyectos no se tocaron.")
 
 def cmd_estado(a):
     L = leer_lic(); decir(json.dumps({k: v for k, v in L.items() if k != "equipo"}, ensure_ascii=False, indent=2) if L else "sin instalación registrada")
