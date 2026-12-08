@@ -29,6 +29,8 @@ CONFIG = {
     "webhook_acceso": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",       # webhook de Make: revisa la compra en Hotmart e invita al repositorio
     "webhook_registro": "https://hook.us2.make.com/93homwa2pt2lbahdpflrewfebgnier4u",     # webhook de Make: registro de instalaciones
     "repo_comandante": "comandante",     # repositorio privado del upsell Jarvis
+    "repo_actualizaciones": "actualizaciones",  # versiones nuevas: solo Jarvis o Arsenal activos
+    "link_arsenal": "https://turbo-intelligence.lovable.app/arsenal",
     "sal": "advengers-2026",             # para revolver el identificador del equipo
 }
 HOME = Path.home() / ".advengers"; LIC = HOME / "licencia.json"; TOKEN = HOME / "token"
@@ -324,11 +326,18 @@ def cmd_actualizar(a):
     if not L or not token: sys.exit("No hay instalación registrada. Usa: instalar.")
     ok, _ = tiene_acceso(token)
     if not ok: sys.exit("ACCESO RETIRADO: no se puede actualizar.")
-    st, rel = gh(f"/repos/{CONFIG['org']}/{CONFIG['repo']}/releases/latest", token)
+    repo = CONFIG["repo_actualizaciones"]
+    aceptar_invitaciones(token, repo)
+    con_plus, _ = tiene_acceso(token, repo)
+    if not con_plus:
+        sys.exit("Tu escuadrón está completo y sigue funcionando igual.\n"
+                 "Las versiones nuevas (skills, métodos y mejoras de cada semana) llegan a quienes tienen Jarvis o la suscripción Arsenal activa.\n"
+                 f"Si quieres recibirlas: {CONFIG['link_arsenal']}")
+    st, rel = gh(f"/repos/{CONFIG['org']}/{repo}/releases/latest", token)
     nueva = rel.get("tag_name") if st == 200 and isinstance(rel, dict) else "main"
     if not a.ok: decir(f"Versión nueva: {nueva} (tienes {L.get('version')}). Notas: {(rel.get('body') or '')[:800] if isinstance(rel, dict) else ''}\nPara aplicarla corre con --ok (antes se guarda un respaldo)."); return
     carpeta = Path(L["carpeta"]); f = respaldar(carpeta, f"antes-de-{nueva}")
-    _, datos = bajar_version(token); poner(datos, carpeta, nuevo=False); marcar(carpeta, L["github"], L.get("nombre", ""))
+    _, datos = bajar_version(token, repo); poner(datos, carpeta, nuevo=False); marcar(carpeta, L["github"], L.get("nombre", ""))
     L["version"] = nueva; L["revisado"] = ahora(); guardar_lic(L); registrar(L["github"], nueva, carpeta)
     decir(f"Actualizado a {nueva}. Respaldo: {f}. Tus negocios, entrada, 'Lo que funciona', Jarvis y sus proyectos no se tocaron.")
 
