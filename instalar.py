@@ -8,7 +8,7 @@ Lo corre Claude por pedido del comprador. Solo usa Python 3 estándar (sin pip, 
   python3 instalar.py estado
 
 Flujo de instalar:
- 1. Muestra la licencia y pide aceptación (la acepta la persona en el chat; Claude pasa --acepto).
+ 1. Muestra los términos (v2) y espera que la persona escriba ACEPTO en el chat; Claude pasa --acepto "<lo que escribió>". La aceptación se guarda en ~/.advengers/licencia.json y en Make.
  2. Inicio de sesión en GitHub con código (device flow de la app de Advengers): la persona abre github.com/login/device y pega el código.
  3. Pide el correo con que compró en Hotmart y lo manda, con el usuario de GitHub, al servidor de Advengers (Make),
     que revisa la compra y da acceso al repositorio privado.
@@ -90,14 +90,29 @@ def falta_config():
     if f: sys.exit("El instalador todavía no está configurado (" + ", ".join(f) + "). Avísale al vendedor.")
 
 # ---- pasos ----
-LICENCIA_CORTA = """LICENCIA DE USO · ADVENGERS AGENCY (resumen; el texto completo queda en LICENCIA.md)
-• Es para ti: uso personal e intransferible, en tus computadoras. Cada persona que lo use necesita su propia compra.
-• Lo que creas con el escuadrón (textos, páginas, videos, imágenes) es tuyo, también para tus clientes.
-• No se comparte, no se revende y no se publica, ni completo ni en partes.
-• Esta instalación queda registrada: tu usuario de GitHub, un código revuelto de esta computadora, el sistema y la versión.
-• Cada agente y cada habilidad queda marcado con tu usuario de GitHub.
-• Si pides reembolso o desconoces el cobro, el acceso se retira y dejas de recibir actualizaciones; debes borrar el escuadrón.
-• El escuadrón revisa tu acceso una vez por semana."""
+TERMINOS_VERSION = "v2"
+LICENCIA_CORTA = """TÉRMINOS DE USO · ADVENGERS AGENCY (versión 2 · diciembre 2026)
+Antes de instalar, lee estos puntos. El texto completo queda en tu carpeta, en LICENCIA.md.
+
+1. Es para ti. La licencia es personal: la usas tú, en tus computadoras. Cada persona que lo use necesita su propia compra.
+2. Lo que creas es tuyo. Textos, páginas, videos, imágenes y anuncios que haga tu escuadrón son tuyos, también los que haces para tus clientes.
+3. No se comparte. No se regala, no se revende, no se publica y no se le pasa a nadie, ni completo ni en partes.
+4. Tú revisas antes de publicar. El escuadrón propone; tú decides qué sale y respondes por lo que publicas, por las cuentas que conectas y por el dinero que gastas en anuncios.
+5. Queda registrado. Se guarda tu usuario de GitHub, un código revuelto de esta computadora, el sistema, la versión y esta aceptación (fecha y hora). Cada agente queda marcado con tu usuario.
+6. Revisión semanal. Una vez por semana el escuadrón revisa que tu acceso siga activo.
+7. Actualizaciones. Tu compra incluye los arreglos de la versión que instalas. Las versiones nuevas llegan mientras tengas Jarvis o la suscripción Arsenal activa.
+8. Reembolso. Si pides reembolso o desconoces el cobro, el acceso se retira y debes borrar el escuadrón de tu computadora.
+
+Para instalar, escribe: ACEPTO"""
+PEDIR_ACEPTO = ("\nINSTRUCCIÓN PARA CLAUDE: muéstrale a la persona el texto de arriba COMPLETO, tal cual, y espera su respuesta. "
+                "No instales nada hasta que ella misma escriba ACEPTO. Cuando lo escriba, corre de nuevo con --acepto \"<exactamente lo que escribió>\". "
+                "Nunca escribas ACEPTO por ella.")
+
+def aceptacion(a):
+    """Devuelve el registro de la aceptación o None si todavía no aceptó con sus palabras."""
+    t = (a.acepto or "").strip()
+    if not t or "acepto" not in t.lower(): return None
+    return f"{TERMINOS_VERSION} · {ahora()} · «{t[:60]}»"
 
 def iniciar_sesion():
     st, r = http("https://github.com/login/device/code", data=urllib.parse.urlencode({"client_id": CONFIG["client_id"], "scope": "repo read:user"}).encode(),
@@ -135,8 +150,8 @@ def aceptar_invitaciones(token, repo=None):
             gh(f"/user/repository_invitations/{i['id']}", token, metodo="PATCH"); return True
     return False
 
-def pedir_acceso(token, login, correo, producto="escuadron"):
-    st, r = http(CONFIG["webhook_acceso"], data={"tipo": "acceso", "producto": producto, "correo": correo.strip().lower(), "github": login, "equipo": id_equipo(), "so": platform.system()})
+def pedir_acceso(token, login, correo, producto="escuadron", terminos=""):
+    st, r = http(CONFIG["webhook_acceso"], data={"tipo": "acceso", "producto": producto, "correo": correo.strip().lower(), "github": login, "equipo": id_equipo(), "so": platform.system(), "terminos": terminos or ""})
     msg = r.get("mensaje") if isinstance(r, dict) else (r if isinstance(r, str) else "")
     return st, (msg or "").strip()
 
@@ -196,8 +211,8 @@ def marcar(carpeta: Path, login, nombre):
         n += 1
     return n
 
-def registrar(login, version, carpeta):
-    d = {"tipo": "registro", "github": login, "equipo": id_equipo(), "so": f"{platform.system()} {platform.release()}", "version": version, "carpeta": carpeta.name, "fecha": ahora()}
+def registrar(login, version, carpeta, terminos=""):
+    d = {"tipo": "registro", "github": login, "equipo": id_equipo(), "so": f"{platform.system()} {platform.release()}", "version": version, "carpeta": carpeta.name, "fecha": ahora(), "terminos": terminos or ""}
     st, _ = http(CONFIG["webhook_registro"], data=d)
     return st == 200
 
@@ -238,16 +253,19 @@ def cmd_comandante(a):
     falta_config(); L = leer_lic(); token = leer_token()
     if not L or not token: sys.exit("Primero instala Advengers Agency con este instalador (comando: instalar). Jarvis se pone encima del escuadrón.")
     carpeta = Path(L["carpeta"]); repo = CONFIG["repo_comandante"]
-    if not a.acepto:
-        decir("Jarvis usa la misma licencia personal de Advengers Agency: uso en tus negocios y los de tus clientes; prohibido compartir, revender o publicar sus archivos. "
-              "Retiramos el acceso por reembolso, cobro desconocido o licencia incumplida.\nPARA SEGUIR: la persona debe escribir que acepta. Después corre de nuevo con --acepto."); return
+    terminos = aceptacion(a)
+    if not terminos:
+        decir("TÉRMINOS DE USO · JARVIS (versión 2 · diciembre 2026)\nJarvis usa los mismos términos de Advengers Agency (LICENCIA.md de tu carpeta): licencia personal; "
+              "lo que creas es tuyo; no se comparte, no se revende y no se publica; tú revisas antes de publicar; la instalación y esta aceptación quedan registradas; "
+              "incluye 1 año de versiones nuevas; si pides reembolso o desconoces el cobro, el acceso se retira y debes borrar Jarvis.\n\nPara instalar, escribe: ACEPTO")
+        decir(PEDIR_ACEPTO); return
     if gh("/user", token)[0] != 200: token = iniciar_sesion(); guardar_token(token)
     login, nombre = usuario(token)
     ok, _ = tiene_acceso(token, repo)
     if not ok and aceptar_invitaciones(token, repo): ok, _ = tiene_acceso(token, repo)
     if not ok:
         if not a.correo: decir("FALTA EL CORREO: pregunta a la persona con qué correo compró Jarvis en Hotmart y corre de nuevo con --correo CORREO."); return
-        st, msg = pedir_acceso(token, login, a.correo, producto="comandante")
+        st, msg = pedir_acceso(token, login, a.correo, producto="comandante", terminos=terminos)
         if st != 200: sys.exit(msg or "No encontré una compra aprobada de Jarvis con ese correo. Revisa el correo de tu compra en Hotmart.")
         decir(msg or "Compra confirmada. Activando tu acceso…")
         for _ in range(12):
@@ -261,15 +279,16 @@ def cmd_comandante(a):
     version, datos = bajar_version(token, repo); poner_comandante(datos, carpeta); marcar(carpeta, login, nombre)
     try: subprocess.run([sys.executable, str(carpeta / ".claude/skills/comandante/scripts/jarvis.py"), "panel"], cwd=carpeta, capture_output=True)
     except Exception: pass
-    L["comandante"] = {"version": version, "instalado": ahora(), "acceso": "ok"}; guardar_lic(L); registrar(login, f"comandante-{version}", carpeta)
+    L["comandante"] = {"version": version, "instalado": ahora(), "acceso": "ok", "terminos": terminos}; guardar_lic(L); registrar(login, f"comandante-{version}", carpeta, terminos)
     decir(f"LISTO: Jarvis {version} instalado en {carpeta}.")
     decir("ÚLTIMO PASO (lo hace la persona en la APP de Claude, pestaña Code, con esta carpeta abierta y modo Automático): enviar esta frase para que trabaje solo cada hora:\n\n  " + FRASE_PROGRAMADA)
 
 # ---- comandos ----
 def cmd_instalar(a):
     falta_config(); carpeta = Path(a.carpeta).expanduser().resolve()
-    if not a.acepto:
-        decir(LICENCIA_CORTA); decir("\nPARA SEGUIR: la persona debe escribir que acepta la licencia. Después corre de nuevo con --acepto."); return
+    terminos = aceptacion(a)
+    if not terminos:
+        decir(LICENCIA_CORTA); decir(PEDIR_ACEPTO); return
     token = leer_token()
     if not token or gh("/user", token)[0] != 200:
         token = iniciar_sesion(); guardar_token(token)
@@ -278,7 +297,7 @@ def cmd_instalar(a):
     if not ok and aceptar_invitaciones(token): ok, _ = tiene_acceso(token)
     if not ok:
         if not a.correo: decir("FALTA EL CORREO: pregunta a la persona con qué correo compró en Hotmart y corre de nuevo con --correo CORREO."); return
-        st, msg = pedir_acceso(token, login, a.correo)
+        st, msg = pedir_acceso(token, login, a.correo, terminos=terminos)
         if st != 200: sys.exit(msg or "No encontré una compra aprobada con ese correo. Revisa el correo de tu compra en Hotmart.")
         decir(msg or "Compra confirmada. Activando tu acceso…")
         for _ in range(12):
@@ -292,8 +311,8 @@ def cmd_instalar(a):
     if r: decir(f"La carpeta {carpeta} ya tenía archivos: guardé un respaldo en {r} y no se borra nada tuyo.")
     poner(datos, carpeta, nuevo=not (carpeta / ".claude").exists())
     n = marcar(carpeta, login, nombre)
-    reg = registrar(login, version, carpeta)
-    guardar_lic({"github": login, "nombre": nombre, "version": version, "carpeta": str(carpeta), "instalado": ahora(), "revisado": ahora(), "acceso": "ok", "equipo": id_equipo(), "registro": "ok" if reg else "pendiente"})
+    reg = registrar(login, version, carpeta, terminos)
+    guardar_lic({"github": login, "nombre": nombre, "version": version, "carpeta": str(carpeta), "instalado": ahora(), "revisado": ahora(), "acceso": "ok", "equipo": id_equipo(), "registro": "ok" if reg else "pendiente", "terminos": terminos})
     try: shutil.copy2(Path(__file__).resolve(), HOME / "instalar.py")   # para la revisión semanal y las actualizaciones
     except Exception: pass
     decir(f"LISTO: Advengers Agency {version} instalado en {carpeta} ({n} agentes y habilidades marcados a @{login}).")
@@ -346,10 +365,10 @@ def cmd_estado(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="c", required=True)
-    p = sub.add_parser("instalar"); p.add_argument("--carpeta", default=str(Path.home() / "Advengers-Agency")); p.add_argument("--acepto", action="store_true"); p.add_argument("--correo")
+    p = sub.add_parser("instalar"); p.add_argument("--carpeta", default=str(Path.home() / "Advengers-Agency")); p.add_argument("--acepto", nargs="?", const=""); p.add_argument("--correo")
     p = sub.add_parser("revisar"); p.add_argument("--forzar", action="store_true")
     p = sub.add_parser("actualizar"); p.add_argument("--ok", action="store_true")
     sub.add_parser("estado")
     for nombre in ("jarvis", "comandante"):
-        p = sub.add_parser(nombre); p.add_argument("--acepto", action="store_true"); p.add_argument("--correo")
+        p = sub.add_parser(nombre); p.add_argument("--acepto", nargs="?", const=""); p.add_argument("--correo")
     a = ap.parse_args(); {"jarvis": cmd_comandante, "comandante": cmd_comandante, "instalar": cmd_instalar, "revisar": cmd_revisar, "actualizar": cmd_actualizar, "estado": cmd_estado}[a.c](a)
